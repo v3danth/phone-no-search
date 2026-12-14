@@ -1,0 +1,37 @@
+[package]
+name = "phonelookup-server"
+version = "0.1.0"
+edition = "2021"
+description = "HTTP API for the offline phone lookup, served from a precompiled SQLite snapshot"
+publish = false
+
+[dependencies]
+arc-swap = "1"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+itoa = "1"
+mimalloc = { version = "0.1", default-features = false }
+# Pinned: numbering.rs ports libphonenumber onto this version's public
+# metadata API. Its bundled data is unused; the snapshot carries the XML.
+phonenumber = "=0.3.10"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustc-hash = "2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "signal", "macros"] }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "lookup"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"  # symbols for profiling; no runtime cost

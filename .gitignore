@@ -9,3 +9,8 @@ build/
 dist/
 .mypy_cache/
 .ruff_cache/
+# Built by scripts/build_db.py; rebuild instead of committing
+data/phonelookup.db
+data/phonelookup.db.tmp
+data/libphonenumber/
+server/target/

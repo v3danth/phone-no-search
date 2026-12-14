@@ -299,3 +299,76 @@ maintenance and incident steps.
 - https://ipqs.com/free-hlr-lookup
 - https://seven.io/en/products/number-validation/hlr-lookup/
 - https://www.loqate.com/en-us/phone-validation/product-detail/
+
+## HTTP API server (Rust)
+
+`server/` answers the same offline lookup over HTTP, with the same JSON.
+It reads a SQLite snapshot that `scripts/build_db.py` compiles from the CSVs
+and the Python code:
+
+- The India answer depends only on a number's first five digits, because
+  every source is keyed by a 4- or 5-digit prefix (the build checks this).
+  So the build runs the Python ranking once per block (40,000 blocks, about
+  2 s) and stores each answer as encoded JSON.
+- libphonenumber's English geocoder, carrier and region names, and its
+  `PhoneNumberMetadata.xml` from the same release as the Python package
+  (fetched once from GitHub into `data/libphonenumber/`), are stored with it.
+
+The server reads the file into memory at startup and runs no SQL per
+request. It ports libphonenumber's parse, validity, type, region and
+national-format rules (`server/src/numbering.rs`) onto that metadata,
+because the `phonenumber` crate differs from libphonenumber in ways that
+changed answers:
+
+- it matches patterns as prefixes, where libphonenumber needs a full match;
+- it drops Italian leading zeros before matching;
+- it strips the 8 from +7 800 numbers;
+- it keeps every compiled regex behind one mutex.
+
+Only unusual input (letters, extensions, `tel:` URIs) still goes through the
+crate's parser.
+
+    .venv/bin/python -m scripts.build_db                  # data/phonelookup.db
+    cd server && cargo build --release && cd ..
+    server/target/release/phonelookup-server              # 127.0.0.1:8090
+
+    curl localhost:8090/v1/lookup/919738XXXXXX
+    curl 'localhost:8090/v1/lookup?number=%2B919738XXXXXX'
+    curl -X POST localhost:8090/v1/lookup -d '["919738XXXXXX", "1650XXXXXXX"]'
+    curl localhost:8090/healthz
+
+`POST` takes a JSON array of strings or one number per line, at most 1000
+numbers or 64 KiB, and returns results in the same order. Settings:
+`PHONELOOKUP_ADDR`, `PHONELOOKUP_DB`, `PHONELOOKUP_THREADS`. After rebuilding
+the database, `kill -HUP <pid>` swaps it in without a restart. A failed
+reload keeps the old data.
+
+Only the offline lookup is served. `--live`, `--numverify`, `--dork`,
+`--enumerate` and the flow call stay CLI-only. They are billed or need
+credentials, so they are not exposed to every HTTP client.
+
+Checks:
+
+    .venv/bin/python -m scripts.parity        # Rust vs Python lookup(), every field
+    cd server && cargo test && cargo bench    # unit tests, per-lookup time
+    cargo run --release --bin loadtest -- 127.0.0.1:8090 64 10   # p50/p95/p99
+
+`parity.py` compares 85,551 inputs field by field:
+
+- libphonenumber's example number for every region and type, in E.164,
+  spaced, `tel:` and Arabic-Indic forms;
+- two random numbers in each of the 40,000 India blocks;
+- malformed input.
+
+All 85,551 match.
+
+Measured on an 8-core Apple Silicon laptop, load generator on the same machine:
+
+| | Python `lookup()` | Rust server |
+|---|---|---|
+| one India lookup, no HTTP | 102 µs | 0.78 µs |
+| one US / UK lookup, no HTTP | | 2.8 / 2.3 µs |
+| startup (tables / snapshot) | 98 ms | 130 ms |
+| HTTP, 64 keep-alive connections | | 93,600 req/s, p50 0.64 ms, p99 1.6 ms |
+| HTTP, 1 connection | | 25,100 req/s, p50 33 µs, p99 132 µs |
+| memory | | 85 MB (1 thread), 170 MB (8 threads) |
